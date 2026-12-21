@@ -1,0 +1,180 @@
+name: Build Orca Plugin
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-orca-plugin
+  cancel-in-progress: false
+
+jobs:
+  build-orca:
+    name: Build & Validate Orca Plugin
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout orca branch
+        uses: actions/checkout@v4
+        with:
+          ref: refs/heads/orca
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify orca branch source and record metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f "src/orca/orca-plugin.json" ]; then
+            echo "::error::Expected src/orca/orca-plugin.json on branch orca; refusing to build non-Orca source."
+            exit 1
+          fi
+
+          FULL_SHA="$(git rev-parse HEAD)"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          VERSION="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
+          MIN_ORCA="$(node -p "JSON.parse(require('fs').readFileSync('src/orca/orca-plugin.json','utf8')).engines.orca")"
+          PLUGIN_ID="$(node -p "JSON.parse(require('fs').readFileSync('src/orca/orca-plugin.json','utf8')).id")"
+
+          echo "Source branch: orca"
+          echo "Actual commit SHA: ${FULL_SHA} (${SHORT_SHA})"
+          echo "Plugin: ${PLUGIN_ID} v${VERSION} (Orca ${MIN_ORCA})"
+
+          {
+            echo "full_sha=${FULL_SHA}"
+            echo "short_sha=${SHORT_SHA}"
+            echo "version=${VERSION}"
+            echo "min_orca=${MIN_ORCA}"
+            echo "plugin_id=${PLUGIN_ID}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: "pnpm-lock.yaml"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Run unit tests
+        run: pnpm test
+
+      - name: Build Orca plugin
+        run: pnpm build
+
+      - name: Checkout pinned stablyai/orca validator
+        uses: actions/checkout@v4
+        with:
+          repository: stablyai/orca
+          ref: d51a40f122d42eef735982fd924813adab483894
+          path: _orca-validator
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install Orca validator dependencies
+        working-directory: _orca-validator
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+          npm_config_manage_package_manager_versions: "false"
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Validate built plugin with official Orca validator
+        working-directory: _orca-validator
+        env:
+          npm_config_manage_package_manager_versions: "false"
+        run: pnpm validate:plugin "${GITHUB_WORKSPACE}/dist/orca"
+
+      - name: Package Orca plugin ZIP
+        run: pnpm package
+
+      - name: Unzip and verify final ZIP artifact
+        shell: bash
+        env:
+          npm_config_manage_package_manager_versions: "false"
+        run: |
+          set -euo pipefail
+          ZIP_PATH="${GITHUB_WORKSPACE}/dist/gitlab-pipelines-viewer-orca-${{ steps.meta.outputs.version }}.zip"
+          if [ ! -f "${ZIP_PATH}" ]; then
+            echo "::error::Expected packaged ZIP not found at ${ZIP_PATH}"
+            exit 1
+          fi
+
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf "${VERIFY_DIR}"' EXIT
+          unzip -q "${ZIP_PATH}" -d "${VERIFY_DIR}"
+
+          for required in \
+            "orca-plugin.json" \
+            "main.mjs" \
+            "panels/index.html" \
+            "panels/panel.js" \
+            "panels/panel.css" \
+            "assets/icon.png" \
+            "LICENSE" \
+            "README.md"
+          do
+            if [ ! -f "${VERIFY_DIR}/${required}" ]; then
+              echo "::error::Missing required file in ZIP: ${required}"
+              exit 1
+            fi
+          done
+
+          if [ -d "${VERIFY_DIR}/node_modules" ]; then
+            echo "::error::ZIP must not contain node_modules"
+            exit 1
+          fi
+
+          (
+            cd "${GITHUB_WORKSPACE}/_orca-validator"
+            pnpm validate:plugin "${VERIFY_DIR}"
+          )
+
+          ls -lh "${ZIP_PATH}"
+          unzip -l "${ZIP_PATH}"
+
+      - name: Upload Orca plugin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitlab-pipelines-viewer-orca-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.short_sha }}
+          path: dist/gitlab-pipelines-viewer-orca-${{ steps.meta.outputs.version }}.zip
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Write Job Summary
+        if: always()
+        shell: bash
+        run: |
+          cat <<'EOF' >> "${GITHUB_STEP_SUMMARY}"
+          ## GitLab Pipelines Viewer — Orca Plugin Build
+
+          | Field | Value |
+          | --- | --- |
+          | Source Branch | `orca` |
+          | Actual Source Commit SHA | `${{ steps.meta.outputs.full_sha }}` |
+          | Plugin ID | `${{ steps.meta.outputs.plugin_id }}` |
+          | Plugin Version | `${{ steps.meta.outputs.version }}` |
+          | Minimum Orca Version | `${{ steps.meta.outputs.min_orca }}` |
+          | Artifact Name | `gitlab-pipelines-viewer-orca-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.short_sha }}` |
+          | Build Status | `${{ job.status }}` |
+
+          ### Local Installation in Orca
+
+          1. Download the workflow artifact `gitlab-pipelines-viewer-orca-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.short_sha }}`.
+          2. Extract `gitlab-pipelines-viewer-orca-${{ steps.meta.outputs.version }}.zip` to a local folder (confirm `orca-plugin.json` is at the extracted folder root).
+          3. In Orca: **Settings → Plugins → Turn on plugins → Development folders…** and pick the extracted folder, or run:
+             ```bash
+             orca plugin inspect /path/to/extracted/folder
+             orca plugin install /path/to/extracted/folder
+             ```
+          EOF

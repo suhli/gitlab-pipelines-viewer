@@ -324,7 +324,17 @@ textarea.textarea {
 }
 
 .tree-item.job-row {
-  padding-left: 24px;
+  padding-left: 38px;
+}
+
+.tree-item.job-row::before {
+  content: '';
+  position: absolute;
+  left: 15px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--orca-border, rgba(128, 128, 128, 0.28));
 }
 
 .chevron {
@@ -408,7 +418,7 @@ textarea.textarea {
 
 .jobs-loading,
 .jobs-empty {
-  padding: 4px 8px 4px 28px;
+  padding: 4px 8px 4px 38px;
   font-size: 11px;
   color: var(--orca-muted-foreground, #a1a1aa);
 }

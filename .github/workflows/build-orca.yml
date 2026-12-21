@@ -2,9 +2,14 @@ name: Build Orca Plugin
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Orca plugin release version (semver without v/-orca, e.g. 0.1.0 -> v0.1.0-orca)"
+        required: true
+        type: string
 
 permissions:
-  contents: read
+  contents: write # Required to create the GitHub Release and tag v<version>-orca
 
 concurrency:
   group: build-orca-plugin
@@ -12,7 +17,7 @@ concurrency:
 
 jobs:
   build-orca:
-    name: Build & Validate Orca Plugin
+    name: Build, Validate & Release Orca Plugin
     runs-on: ubuntu-latest
 
     steps:
@@ -23,9 +28,11 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Verify orca branch source and record metadata
+      - name: Verify orca branch source, apply input version and record metadata
         id: meta
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           if [ ! -f "src/orca/orca-plugin.json" ]; then
@@ -33,20 +40,43 @@ jobs:
             exit 1
           fi
 
+          VERSION="$(printf '%s' "${INPUT_VERSION}" | tr -d '[:space:]')"
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid version '${INPUT_VERSION}'. Expected semver like 0.1.0 (without leading 'v' or '-orca' suffix)."
+            exit 1
+          fi
+          if [[ "${VERSION}" == *-orca ]]; then
+            echo "::error::Do not include '-orca' in version '${VERSION}'; the workflow appends '-orca' to the release tag automatically."
+            exit 1
+          fi
+
+          # Apply requested release version in the ephemeral runner workspace (not committed to git)
+          VERSION="${VERSION}" node -e "
+            const fs = require('fs');
+            const version = process.env.VERSION;
+            for (const file of ['package.json', 'src/orca/orca-plugin.json']) {
+              const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+              data.version = version;
+              fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
+            }
+          "
+
           FULL_SHA="$(git rev-parse HEAD)"
           SHORT_SHA="$(git rev-parse --short HEAD)"
-          VERSION="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
           MIN_ORCA="$(node -p "JSON.parse(require('fs').readFileSync('src/orca/orca-plugin.json','utf8')).engines.orca")"
           PLUGIN_ID="$(node -p "JSON.parse(require('fs').readFileSync('src/orca/orca-plugin.json','utf8')).id")"
+          RELEASE_TAG="v${VERSION}-orca"
 
           echo "Source branch: orca"
           echo "Actual commit SHA: ${FULL_SHA} (${SHORT_SHA})"
           echo "Plugin: ${PLUGIN_ID} v${VERSION} (Orca ${MIN_ORCA})"
+          echo "Release tag: ${RELEASE_TAG}"
 
           {
             echo "full_sha=${FULL_SHA}"
             echo "short_sha=${SHORT_SHA}"
             echo "version=${VERSION}"
+            echo "release_tag=${RELEASE_TAG}"
             echo "min_orca=${MIN_ORCA}"
             echo "plugin_id=${PLUGIN_ID}"
           } >> "${GITHUB_OUTPUT}"
@@ -153,12 +183,37 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.release_tag }}
+          target_commitish: ${{ steps.meta.outputs.full_sha }}
+          name: ${{ steps.meta.outputs.release_tag }}
+          body: |
+            Native Orca plugin release built from branch `orca` (`${{ steps.meta.outputs.full_sha }}`).
+
+            - **Plugin ID**: `${{ steps.meta.outputs.plugin_id }}`
+            - **Version**: `${{ steps.meta.outputs.version }}`
+            - **Minimum Orca Version**: `${{ steps.meta.outputs.min_orca }}`
+
+            ### Local Installation in Orca
+
+            1. Download and extract `gitlab-pipelines-viewer-orca-${{ steps.meta.outputs.version }}.zip` (ensure `orca-plugin.json` is at the extracted folder root).
+            2. In Orca: **Settings → Plugins → Turn on plugins → Development folders…** and pick the extracted folder, or run:
+               ```bash
+               orca plugin inspect /path/to/extracted/folder
+               orca plugin install /path/to/extracted/folder
+               ```
+          files: dist/gitlab-pipelines-viewer-orca-${{ steps.meta.outputs.version }}.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Write Job Summary
         if: always()
         shell: bash
         run: |
           cat <<'EOF' >> "${GITHUB_STEP_SUMMARY}"
-          ## GitLab Pipelines Viewer — Orca Plugin Build
+          ## GitLab Pipelines Viewer — Orca Plugin Build & Release
 
           | Field | Value |
           | --- | --- |
@@ -166,14 +221,16 @@ jobs:
           | Actual Source Commit SHA | `${{ steps.meta.outputs.full_sha }}` |
           | Plugin ID | `${{ steps.meta.outputs.plugin_id }}` |
           | Plugin Version | `${{ steps.meta.outputs.version }}` |
+          | Release Tag | `${{ steps.meta.outputs.release_tag }}` |
+          | Release URL | https://github.com/${{ github.repository }}/releases/tag/${{ steps.meta.outputs.release_tag }} |
           | Minimum Orca Version | `${{ steps.meta.outputs.min_orca }}` |
           | Artifact Name | `gitlab-pipelines-viewer-orca-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.short_sha }}` |
           | Build Status | `${{ job.status }}` |
 
           ### Local Installation in Orca
 
-          1. Download the workflow artifact `gitlab-pipelines-viewer-orca-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.short_sha }}`.
-          2. Extract `gitlab-pipelines-viewer-orca-${{ steps.meta.outputs.version }}.zip` to a local folder (confirm `orca-plugin.json` is at the extracted folder root).
+          1. Download `gitlab-pipelines-viewer-orca-${{ steps.meta.outputs.version }}.zip` from the Release or workflow artifact.
+          2. Extract it to a local folder (confirm `orca-plugin.json` is at the extracted folder root).
           3. In Orca: **Settings → Plugins → Turn on plugins → Development folders…** and pick the extracted folder, or run:
              ```bash
              orca plugin inspect /path/to/extracted/folder

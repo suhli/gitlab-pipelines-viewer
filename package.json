@@ -1,187 +1,37 @@
 {
-  "name": "gitlab-pipelines-viewer",
-  "displayName": "gitlab-pipelines-viewer",
-  "icon": "media/icon.png",
-  "publisher": "suhli",
-  "description": "",
-  "version": "0.1.5",
+  "name": "gitlab-pipelines-viewer-orca",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Native Orca plugin for viewing and managing GitLab CI pipelines, jobs, live ANSI logs, and custom scripts with Git worktree support.",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/suhli/gitlab-pipelines-viewer.git"
   },
+  "packageManager": "pnpm@12.22.0",
   "engines": {
-    "vscode": "^1.105.0"
-  },
-  "categories": [
-    "Other"
-  ],
-  "activationEvents": [
-    "onView:gitlabPipelinesView",
-    "onView:gitlabPipelinesScriptsView",
-    "onCommand:gitlabPipelines.refresh",
-    "onCommand:gitlabPipelines.createGlobalScript",
-    "onCommand:gitlabPipelines.createProjectScript",
-    "onCommand:gitlabPipelines.runCustomScript"
-  ],
-  "main": "./dist/extension.js",
-  "contributes": {
-    "views": {
-      "explorer": [
-        {
-          "id": "gitlabPipelinesView",
-          "name": "GitLab Pipelines"
-        },
-        {
-          "id": "gitlabPipelinesScriptsView",
-          "name": "Custom Scripts"
-        }
-      ]
-    },
-    "menus": {
-      "view/title": [
-        {
-          "command": "gitlabPipelines.refresh",
-          "when": "view == gitlabPipelinesView",
-          "group": "navigation"
-        },
-        {
-          "command": "gitlabPipelines.refreshScripts",
-          "when": "view == gitlabPipelinesScriptsView",
-          "group": "navigation"
-        }
-      ],
-      "view/item/context": [
-        {
-          "command": "gitlabPipelines.retryJob",
-          "when": "view == gitlabPipelinesView && viewItem == gitlabJobFinished",
-          "group": "inline"
-        },
-        {
-          "command": "gitlabPipelines.cancelJob",
-          "when": "view == gitlabPipelinesView && viewItem == gitlabJobRunning",
-          "group": "inline"
-        },
-        {
-          "command": "gitlabPipelines.retryPipeline",
-          "when": "view == gitlabPipelinesView && viewItem == gitlabPipelineFinished",
-          "group": "inline"
-        },
-        {
-          "command": "gitlabPipelines.cancelPipeline",
-          "when": "view == gitlabPipelinesView && viewItem == gitlabPipelineRunning",
-          "group": "inline"
-        },
-        {
-          "command": "gitlabPipelines.openScript",
-          "when": "view == gitlabPipelinesScriptsView && viewItem == script",
-          "group": "inline"
-        },
-        {
-          "command": "gitlabPipelines.runScriptFromTree",
-          "when": "view == gitlabPipelinesScriptsView && viewItem == script",
-          "group": "inline"
-        }
-      ]
-    },
-    "configuration": {
-      "type": "object",
-      "title": "GitLab Pipelines Viewer",
-      "properties": {
-        "gitlabPipelines.gitlabBaseUrl": {
-          "type": "string",
-          "default": "https://gitlab.com",
-          "description": "GitLab base URL, e.g. https://gitlab.com"
-        },
-        "gitlabPipelines.personalAccessToken": {
-          "type": "string",
-          "default": "",
-          "description": "GitLab Personal Access Token with api/read_api permissions"
-        }
-      }
-    },
-    "commands": [
-      {
-        "command": "gitlabPipelines.refresh",
-        "title": "GitLab Pipelines: Refresh",
-        "icon": "$(refresh)"
-      },
-      {
-        "command": "gitlabPipelines.showJobLog",
-        "title": "GitLab Pipelines: Show Job Log",
-        "icon": "$(log)"
-      },
-      {
-        "command": "gitlabPipelines.retryJob",
-        "title": "GitLab Pipelines: Retry Job",
-        "icon": "$(debug-restart)"
-      },
-      {
-        "command": "gitlabPipelines.cancelJob",
-        "title": "GitLab Pipelines: Cancel Job",
-        "icon": "$(debug-stop)"
-      },
-      {
-        "command": "gitlabPipelines.retryPipeline",
-        "title": "GitLab Pipelines: Retry Pipeline",
-        "icon": "$(debug-restart)"
-      },
-      {
-        "command": "gitlabPipelines.cancelPipeline",
-        "title": "GitLab Pipelines: Cancel Pipeline",
-        "icon": "$(debug-stop)"
-      },
-      {
-        "command": "gitlabPipelines.createGlobalScript",
-        "title": "GitLab Pipelines: New Global Node.js Script",
-        "icon": "$(file-add)"
-      },
-      {
-        "command": "gitlabPipelines.createProjectScript",
-        "title": "GitLab Pipelines: New Project Node.js Script",
-        "icon": "$(file-add)"
-      },
-      {
-        "command": "gitlabPipelines.runCustomScript",
-        "title": "GitLab Pipelines: Run custom script",
-        "icon": "$(play)"
-      },
-      {
-        "command": "gitlabPipelines.refreshScripts",
-        "title": "GitLab Pipelines: Refresh Scripts",
-        "icon": "$(refresh)"
-      },
-      {
-        "command": "gitlabPipelines.openScript",
-        "title": "GitLab Pipelines: Open Script in Editor"
-      },
-      {
-        "command": "gitlabPipelines.runScriptFromTree",
-        "title": "GitLab Pipelines: Run Script",
-        "icon": "$(play)"
-      }
-    ]
+    "node": ">=22.0.0"
   },
   "scripts": {
-    "compile": "node esbuild.js",
-    "bundle": "node esbuild.js ./src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --minify",
-    "package": "pnpm bundle && vsce package --no-dependencies"
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src test",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build": "node esbuild.js --production",
+    "build:dev": "node esbuild.js",
+    "watch": "node esbuild.js --watch",
+    "validate": "node scripts/validate.mjs",
+    "package": "node scripts/package.mjs",
+    "verify": "pnpm typecheck && pnpm test && pnpm build && pnpm validate && pnpm package"
   },
   "devDependencies": {
-    "@types/mocha": "^10.0.10",
-    "@types/node": "22.x",
-    "@types/vscode": "^1.105.0",
-    "@vscode/test-cli": "^0.0.12",
-    "@vscode/test-electron": "^2.5.2",
-    "@vscode/vsce": "^3.7.1",
+    "@types/node": "^22.15.3",
     "esbuild": "^0.27.0",
     "eslint": "^9.39.1",
-    "npm-run-all": "^4.1.5",
+    "fflate": "^0.8.2",
     "typescript": "^5.9.3",
-    "typescript-eslint": "^8.46.3"
-  },
-  "dependencies": {
-    "ansi-to-html": "^0.7.2",
-    "axios": "^1.13.2"
+    "typescript-eslint": "^8.46.3",
+    "vitest": "^3.2.4"
   }
 }

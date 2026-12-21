@@ -1,134 +1,114 @@
-# GitLab Pipelines Viewer
+# GitLab Pipelines Viewer (Orca Native Plugin)
 
-[中文](README_CN.md) | **English**
-
----
-
-A lightweight, fast, no-bloat VS Code extension for viewing and managing GitLab CI pipelines **directly inside the Explorer sidebar**.
-
-This extension is designed for teams who want:
-
-- A simple sidebar view of recent pipelines  
-- Expandable pipeline → jobs list  
-- Auto-refreshing statuses  
-- One-click retry / cancel  
-- Inline job log viewer with ANSI color → HTML rendering  
-- Refresh-on-collapse / refresh-on-expand  
-- Optional notifications on job / pipeline state changes  
-- Zero backend, zero GitLab App registration — works with just a Personal Access Token
-
-🚀 Perfect for developers who want “GitLab CI panel” like JetBrains IDEs, but built in VS Code.
+**English** | [中文](README_CN.md)
 
 ---
 
-## ✨ Features
+A native [Orca](https://github.com/stablyai/orca) plugin (`manifestVersion: 2`, `pluginApi: 1`, `trusted-worker`) for viewing and managing GitLab CI pipelines, jobs, live ANSI logs, and custom Node.js scripts directly in Orca's sidebar — with first-class support for Orca's multi-worktree workflow.
 
-### 📌 Pipeline List View
-- Shows the latest GitLab pipelines in the **Explorer** sidebar  
-- Auto-refreshing while VS Code is open  
-- Status icons (success, failed, running, canceled, skipped, pending, etc.)  
-- Click to expand pipelines and reveal job list  
-
-### 📌 Job List View
-- Shows all jobs for a pipeline  
-- Status icons  
-- Auto-refresh while pipeline is running  
-- Auto-stop refresh when all jobs reach a final state  
-- Collapse → reset job cache  
-- Expand → reload fresh job list  
-
-### 📌 Job Actions
-Each job row can show inline icons:
-- 🔁 **Retry**
-- ⏹ **Cancel/Stop**
-- 📄 **View logs**
-
-Same actions available for pipelines.
-
-### 📌 Webview Job Log Viewer
-- Pretty HTML rendering  
-- ANSI → HTML (full color output)  
-- Auto-refresh for running jobs  
-- Toolbar inside webview:  
-  - ⟳ Refresh  
-  - ↗ Open in browser  
-- Title updates live with job status  
-
-### 📌 Notifications
-Get VS Code notifications when:
-- A pipeline changes state  
-- A job finishes running  
-- Fail / Success / Cancel messages  
-
-All notification logic is local to the extension — no remote services needed.
-
-### 📌 Custom Scripts
-- **Custom Scripts** view in the Explorer sidebar lists your Node.js scripts
-- **Global scripts**: stored under `AppData/gitlab-pipelines-viewer/user-scripts/global` (all workspaces)
-- **Project scripts**: per-workspace under `user-scripts/<workspace-name>`
-- Commands: **New Global Node.js Script**, **New Project Node.js Script**, **Run custom script**
-- Scripts export `run(ctx)`; optional `confirmPrompt` and `inputPrompt` for confirmation/input before execution
-- Run from Command Palette (`Ctrl+Shift+P` → “GitLab Pipelines: Run custom script”) or from the script tree (Run Script)
+> **Branch note:** This `orca` branch maintains the native Orca plugin independently. The `main` branch continues to maintain the VS Code extension and hosts the manual GitHub Actions workflow (`Build Orca Plugin`) that builds this branch.
 
 ---
 
-## 🔧 Requirements
+## Features
 
-You need:
-- A GitLab instance URL (like `http://gitlab.mycompany.com`)
-- A GitLab Personal Access Token  
-  - Required scopes:  
-    - `api` or  
-    - `read_api`
-
-The extension **auto-detects project ID** from your workspace's `.git/config`.
-
----
-
-## 🛠 Configuration
-
-Open **Settings → User / Workspace** and search `GitLab Pipelines`.
-
-### `gitlabPipelines.gitlabBaseUrl`
-Your GitLab instance root URL.
-
-**Default:** `https://gitlab.com`
-
-### `gitlabPipelines.personalAccessToken`
-Your GitLab Personal Access Token (API enabled).
-
----
-
-## 📁 How to Use
-
-1. Open a GitLab project in VS Code  
-2. The left Explorer sidebar will show **GitLab Pipelines**  
-3. Pipelines load automatically (detected by `.git/config`)  
-4. Expand a pipeline to view jobs  
-5. Click a job to see logs  
-6. Use inline icons to retry or cancel  
-7. Logs auto-refresh until job finishes  
-8. Notifications appear on status change  
+- **Native Orca Sidebar Panel** (`GitLab Pipelines`): adapts automatically to Orca light/dark themes (`--orca-*` CSS variables), narrow sidebars, and Orca's UI locale (`en` / `zh`).
+- **Git Worktree-Aware Project Detection**: resolves Git remotes safely via `git -C <workspace> ...` (`execFile`, zero shell concatenation), supports HTTPS / SSH / `ssh://` / custom ports / multi-level `group/subgroup/project` / multi-remote repos, shares project-ID cache across linked worktrees via `--git-common-dir`, and never mixes UI state or in-flight requests between workspaces.
+- **Branch Filtering**: switch between **All branches** (default), **Current worktree branch**, or a **Specific branch**.
+- **Remote Runtime Safety**: automatically detects SSH, WSL, and remote runtime workspaces, skips local Git probing, and provides manual GitLab instance + Project ID binding.
+- **Pipelines & Jobs**:
+  - Latest 20 pipelines sorted by ID descending
+  - Expand pipeline to load jobs; collapse clears cached jobs and stops job polling
+  - Retry / Cancel pipelines and jobs with confirmation dialog and double-click lock
+  - Open pipelines, jobs, and projects in browser via Orca's `shell.openExternal`
+  - Desktop notifications (`notifications.show`) when pipelines/jobs finish (suppressed on initial load)
+- **In-Panel ANSI Job Log Viewer**:
+  - Dedicated detail view with Back button
+  - Safe ANSI color rendering (16/256/RGB colors) using DOM `textContent` only — zero HTML injection risk
+  - Chunked RPC delivery (`<= 128 KiB` per request) with backward pagination ("Load earlier log") and incremental tail polling for large logs
+  - Auto-follow tail that pauses automatically when scrolling up
+  - Stops polling automatically when the job finishes
+- **Custom Node.js Scripts**:
+  - Preserves global (`<AppData>/gitlab-pipelines-viewer/user-scripts/global`) and project (`user-scripts/<workspace-name>`) scripts
+  - Create, edit in-panel, refresh, and run scripts explicitly (never auto-runs workspace code)
+  - Supports `confirmPrompt`, single/multi `inputPrompt` (including `password: true`), and explicit local Node.js permission consent with SHA-256 trust tracking
+- **Security & Token Isolation**:
+  - Multi-instance GitLab configuration with PATs encrypted via Orca Secrets API (`os-keyring`)
+  - Session-only memory fallback when OS keyring encryption is unavailable
+  - Strict origin isolation: tokens are never sent to unrelated remote hosts or across cross-origin redirects; TLS certificate verification is never disabled
 
 ---
 
-## 🏗 Development
+## Requirements & Compatibility
 
-The extension uses:
-- **TypeScript**
-- **esbuild** (bundling, output: `dist/extension.js`)
-- **pnpm**
-- **axios** (GitLab API)
-- **ansi-to-html** (job log coloring)
+- **Orca**: `>= 1.4.247` (`manifestVersion: 2`, `pluginApi: 1`, `execution: trusted-worker`)
+- **GitLab**: GitLab.com or self-hosted GitLab (REST API v4) with a Personal Access Token (`read_api` for read-only viewing, `api` for retry/cancel actions)
 
-### Install and build
+### Declared Capabilities
+
+| Capability | Purpose |
+| --- | --- |
+| `workspace:read` | Read focused workspace, list worktrees/folders, and subscribe to `workspace.changed` / `workspace.removed` |
+| `notifications:show` | Show desktop notifications when pipelines or jobs reach a finished state |
+| `storage:own` | Persist GitLab instance definitions (URLs only), workspace bindings, branch filters, expanded state, and trusted script hashes |
+| `secrets:own` | Store and read GitLab Personal Access Tokens via Orca's OS-keyring-backed Secrets API |
+| `settings:own` | Read and update plugin settings shown in Orca Settings |
+
+---
+
+## Installation in Orca
+
+### Option 1: Install from Build Artifact ZIP
+
+1. Download `gitlab-pipelines-viewer-orca-<version>.zip` from the **Build Orca Plugin** GitHub Actions workflow artifact (or build locally with `pnpm build && pnpm package`).
+2. Extract the ZIP to a local directory (for example `~/orca-plugins/gitlab-pipelines-viewer`). Verify `orca-plugin.json` is at the extracted directory root.
+3. Load it in Orca:
+   - **UI:** Open **Settings → Plugins → Turn on plugins → Development folders…** → select the extracted folder → review permissions and approve.
+   - **CLI:**
+     ```bash
+     orca plugin inspect /path/to/extracted/gitlab-pipelines-viewer
+     orca plugin install /path/to/extracted/gitlab-pipelines-viewer
+     ```
+     (Follow the printed `--approve <fingerprint>` command after reviewing capabilities.)
+
+### Option 2: Load Directly for Local Development
+
 ```bash
-pnpm install
-pnpm run compile
+pnpm install --frozen-lockfile
+pnpm build
+orca plugin dev watch ./dist/orca
 ```
 
-### Package (vsce)
+---
+
+## Configuration
+
+1. Open the **GitLab Pipelines** panel in Orca's right sidebar and switch to the **Settings** tab.
+2. Add or edit a GitLab instance (e.g. `https://gitlab.com` or `https://gitlab.mycompany.com`) and enter your Personal Access Token.
+3. For SSH, WSL, remote runtime, non-Git, or multi-remote workspaces, bind a GitLab instance and numeric Project ID under **Workspace Project Binding**.
+4. Polling intervals (`10s` pipelines, `5s` expanded jobs, `10s` running job logs), notifications, and language can also be adjusted in **Orca Settings → Plugins → GitLab Pipelines Viewer**.
+
+---
+
+## Development & Build Commands
+
 ```bash
-pnpm run package
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm validate
+pnpm package
 ```
-Produces a `.vsix` in the project root (no external dependencies bundled).
+
+Outputs:
+- Unpacked Orca plugin directory: `dist/orca/`
+- Distributable ZIP archive: `dist/gitlab-pipelines-viewer-orca-<version>.zip`
+
+---
+
+## Further Documentation
+
+- [Architecture (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)
+- [VS Code to Orca Migration Guide (`docs/ORCA_MIGRATION.md`)](docs/ORCA_MIGRATION.md)
+- [Custom Scripts & Migration (`docs/CUSTOM_SCRIPTS.md`)](docs/CUSTOM_SCRIPTS.md)

@@ -1,0 +1,148 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "gitlab-pipelines-viewer",
+  "name": "GitLab Pipelines Viewer",
+  "version": "0.1.0",
+  "description": "View and manage GitLab CI pipelines, jobs, live ANSI logs, and custom scripts directly in Orca with full Git worktree support.",
+  "author": {
+    "name": "suhli",
+    "url": "https://github.com/suhli"
+  },
+  "repository": "https://github.com/suhli/gitlab-pipelines-viewer",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "engines": {
+    "orca": ">=1.4.247"
+  },
+  "pluginApi": 1,
+  "main": "main.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "pipelines",
+        "title": "GitLab Pipelines",
+        "icon": "activity",
+        "entry": "panels/index.html",
+        "ui": "html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "gitlabPipelines.refresh",
+        "title": "GitLab Pipelines: Refresh",
+        "when": "workspace"
+      },
+      {
+        "id": "gitlabPipelines.refreshScripts",
+        "title": "GitLab Pipelines: Refresh Custom Scripts",
+        "when": "global"
+      },
+      {
+        "id": "gitlabPipelines.createGlobalScript",
+        "title": "GitLab Pipelines: New Global Node.js Script",
+        "when": "global"
+      },
+      {
+        "id": "gitlabPipelines.createProjectScript",
+        "title": "GitLab Pipelines: New Project Node.js Script",
+        "when": "workspace"
+      },
+      {
+        "id": "gitlabPipelines.runCustomScript",
+        "title": "GitLab Pipelines: Run Custom Script",
+        "when": "global"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "gitlabBaseUrl",
+        "title": "Default GitLab Base URL",
+        "description": "Default GitLab instance root URL (e.g. https://gitlab.com). Manage additional instances in the panel Settings tab.",
+        "type": "string",
+        "default": "https://gitlab.com",
+        "placeholder": "https://gitlab.com"
+      },
+      {
+        "key": "pipelineRefreshSeconds",
+        "title": "Pipeline Refresh Interval (seconds)",
+        "description": "Automatic refresh interval for recent pipelines (default: 10 seconds).",
+        "type": "integer",
+        "default": 10,
+        "minimum": 3,
+        "maximum": 300
+      },
+      {
+        "key": "jobRefreshSeconds",
+        "title": "Running Jobs Refresh Interval (seconds)",
+        "description": "Automatic refresh interval for expanded pipelines with unfinished jobs (default: 5 seconds).",
+        "type": "integer",
+        "default": 5,
+        "minimum": 2,
+        "maximum": 120
+      },
+      {
+        "key": "logRefreshSeconds",
+        "title": "Running Job Log Refresh Interval (seconds)",
+        "description": "Automatic refresh interval while viewing an active job log (default: 10 seconds).",
+        "type": "integer",
+        "default": 10,
+        "minimum": 2,
+        "maximum": 120
+      },
+      {
+        "key": "notificationsEnabled",
+        "title": "Status Change Notifications",
+        "description": "Show desktop notifications when pipelines or jobs reach a finished state.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "language",
+        "title": "Interface Language",
+        "description": "UI language for the GitLab Pipelines panel.",
+        "type": "string",
+        "enum": [
+          "auto",
+          "en",
+          "zh"
+        ],
+        "enumLabels": [
+          "Auto (Follow Orca)",
+          "English",
+          "中文"
+        ],
+        "default": "auto"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}

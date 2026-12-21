@@ -87,7 +87,9 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
           npm_config_manage_package_manager_versions: "false"
-        run: pnpm install --frozen-lockfile --ignore-scripts
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          node config/scripts/workspace-package-build/build-workspace-packages.mjs
 
       - name: Validate built plugin with official Orca validator
         working-directory: _orca-validator

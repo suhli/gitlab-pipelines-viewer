@@ -82,8 +82,10 @@ class GitLabPipelinesPanel {
   private bindingProjectId = '';
   private bindingProjectPath = '';
 
-  // Scroll preservation for main list
+  // Scroll preservation for main list & job log viewer
   private listScrollTop = 0;
+  private logScrollTop = 0;
+  private isProgrammaticLogScroll = false;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -145,6 +147,7 @@ class GitLabPipelinesPanel {
 
   private applyStateSnapshot(snapshot: PanelStateSnapshot): void {
     const prevWsId = this.state?.workspace?.id;
+    const prevLang = this.state?.settings.language;
     this.state = snapshot;
     if (snapshot.branchFilter.mode === 'custom' && snapshot.branchFilter.branch) {
       this.customBranchDraft = snapshot.branchFilter.branch;
@@ -152,7 +155,8 @@ class GitLabPipelinesPanel {
     if (!this.bindingInstanceId && snapshot.instances.length > 0) {
       this.bindingInstanceId = snapshot.binding?.instanceId ?? snapshot.instances[0].id;
     }
-    if (prevWsId !== snapshot.workspace?.id) {
+    const workspaceChanged = prevWsId !== snapshot.workspace?.id;
+    if (workspaceChanged) {
       this.logView = null;
       this.selectedKey = null;
       this.bindingInstanceId = snapshot.binding?.instanceId ?? snapshot.instances[0]?.id ?? '';
@@ -161,6 +165,10 @@ class GitLabPipelinesPanel {
     }
     if (snapshot.secretsProtection === 'unavailable' && !this.editingInstanceId) {
       this.formSessionOnly = true;
+    }
+    // Avoid rebuilding the active Job Log or Script Editor DOM on background pipeline/job state polls
+    if (!workspaceChanged && prevLang === snapshot.settings.language && (this.logView || this.scriptEditor)) {
+      return;
     }
     this.render();
   }
@@ -202,6 +210,10 @@ class GitLabPipelinesPanel {
     if (scrollEl) {
       this.listScrollTop = scrollEl.scrollTop;
     }
+    const logEl = this.root.querySelector('.log-scroll') as HTMLElement | null;
+    if (logEl) {
+      this.logScrollTop = logEl.scrollTop;
+    }
   }
 
   private restoreScroll(): void {
@@ -218,6 +230,11 @@ class GitLabPipelinesPanel {
     if (this.logView) {
       this.root.replaceChildren(this.renderJobLogView(m));
       this.appendModalAndToast();
+      if (this.logView.autoFollow) {
+        this.scrollLogToBottom();
+      } else {
+        this.setLogScrollTop(this.logScrollTop);
+      }
       return;
     }
 
@@ -695,12 +712,19 @@ class GitLabPipelinesPanel {
 
   private applyJobLogDelta(snapshot: JobLogSnapshot): void {
     if (!this.logView || this.logView.job.id !== snapshot.job.id) {return;}
+    const prevStatus = this.logView.job.status;
+    const prevFinished = this.logView.finished;
+    const prevTotalBytes = this.logView.totalBytes;
+
     this.logView.job = snapshot.job;
     this.logView.finished = snapshot.finished;
     this.logView.totalBytes = snapshot.chunk.totalBytes;
     this.logView.truncatedHeadBytes = snapshot.chunk.truncatedHeadBytes;
 
-    if (snapshot.chunk.text && snapshot.chunk.nextOffset > this.logView.latestOffset) {
+    const hasNewText = Boolean(
+      snapshot.chunk.text && snapshot.chunk.nextOffset > this.logView.latestOffset
+    );
+    if (hasNewText) {
       this.logView.rawChunks.push({
         offset: snapshot.chunk.offset,
         nextOffset: snapshot.chunk.nextOffset,
@@ -709,14 +733,43 @@ class GitLabPipelinesPanel {
       this.logView.latestOffset = snapshot.chunk.nextOffset;
     }
 
-    const shouldFollow = this.logView.autoFollow;
-    const prevScroll = (this.root.querySelector('.log-scroll') as HTMLElement | null)?.scrollTop ?? 0;
-    this.render();
-    if (shouldFollow) {
-      this.scrollLogToBottom();
-    } else {
-      const logEl = this.root.querySelector('.log-scroll') as HTMLElement | null;
-      if (logEl) {logEl.scrollTop = prevScroll;}
+    const changed =
+      hasNewText ||
+      prevStatus !== snapshot.job.status ||
+      prevFinished !== snapshot.finished ||
+      prevTotalBytes !== snapshot.chunk.totalBytes;
+
+    if (changed) {
+      this.render();
+    }
+
+    if (snapshot.chunk.hasMoreAfter) {
+      void this.drainRemainingLogTail(snapshot.job.id);
+    }
+  }
+
+  private async drainRemainingLogTail(jobId: number): Promise<void> {
+    for (let i = 0; i < 8; i++) {
+      if (!this.logView || this.logView.job.id !== jobId) {return;}
+      const chunk = await window.orca.plugin.request('jobLog.readChunk', {
+        jobId,
+        offset: this.logView.latestOffset,
+        direction: 'forward'
+      });
+      if (!this.logView || this.logView.job.id !== jobId) {return;}
+      if (chunk.text && chunk.nextOffset > this.logView.latestOffset) {
+        this.logView.rawChunks.push({
+          offset: chunk.offset,
+          nextOffset: chunk.nextOffset,
+          text: chunk.text
+        });
+        this.logView.latestOffset = chunk.nextOffset;
+        this.logView.totalBytes = chunk.totalBytes;
+        this.render();
+      }
+      if (!chunk.hasMoreAfter || chunk.nextOffset <= chunk.offset) {
+        break;
+      }
     }
   }
 
@@ -741,6 +794,9 @@ class GitLabPipelinesPanel {
   private async loadEarlierLogChunk(): Promise<void> {
     if (!this.logView || this.logView.loadingEarlier || !this.logView.hasMoreBefore) {return;}
     const jobId = this.logView.job.id;
+    const prevEl = this.root.querySelector('.log-scroll') as HTMLElement | null;
+    const prevScrollHeight = prevEl?.scrollHeight ?? 0;
+    const prevScrollTop = prevEl?.scrollTop ?? 0;
     this.logView.loadingEarlier = true;
     this.render();
 
@@ -763,6 +819,11 @@ class GitLabPipelinesPanel {
       this.logView.loadingEarlier = false;
       this.logView.autoFollow = false;
       this.render();
+      const nextEl = this.root.querySelector('.log-scroll') as HTMLElement | null;
+      if (nextEl) {
+        const delta = Math.max(0, nextEl.scrollHeight - prevScrollHeight);
+        this.setLogScrollTop(prevScrollTop + delta);
+      }
     } catch (err) {
       if (this.logView && this.logView.job.id === jobId) {
         this.logView.loadingEarlier = false;
@@ -864,14 +925,17 @@ class GitLabPipelinesPanel {
 
     const logScroll = el('div', { className: 'log-scroll' });
     logScroll.addEventListener('scroll', () => {
+      if (this.isProgrammaticLogScroll) {return;}
+      this.logScrollTop = logScroll.scrollTop;
+      if (logScroll.scrollHeight <= logScroll.clientHeight) {return;}
       const distanceFromBottom =
         logScroll.scrollHeight - logScroll.scrollTop - logScroll.clientHeight;
       if (distanceFromBottom > 36 && lv.autoFollow) {
         lv.autoFollow = false;
-        this.updateFollowButtonOnly(m);
+        this.updateFollowUiOnly(m);
       } else if (distanceFromBottom <= 8 && !lv.autoFollow) {
         lv.autoFollow = true;
-        this.updateFollowButtonOnly(m);
+        this.updateFollowUiOnly(m);
       }
     });
 
@@ -904,28 +968,71 @@ class GitLabPipelinesPanel {
     }
 
     wrap.appendChild(logScroll);
+
+    const followPill = el(
+      'button',
+      {
+        className: 'btn sm primary log-follow-pill',
+        type: 'button'
+      },
+      `↓ ${m.followTail}`
+    );
+    followPill.style.display = lv.autoFollow ? 'none' : 'inline-flex';
+    followPill.addEventListener('click', () => {
+      lv.autoFollow = true;
+      this.updateFollowUiOnly(m);
+      this.scrollLogToBottom();
+    });
+    wrap.appendChild(followPill);
     return wrap;
   }
 
-  private updateFollowButtonOnly(m: Messages): void {
+  private updateFollowUiOnly(m: Messages): void {
     const lv = this.logView;
     if (!lv) {return;}
     const tools = this.root.querySelector('.detail-tools');
-    if (!tools) {return;}
-    const btns = tools.querySelectorAll('button');
-    const followBtn = btns[2];
-    if (followBtn) {
-      followBtn.className = `btn sm${lv.autoFollow ? ' primary' : ''}`;
-      followBtn.textContent = lv.autoFollow ? m.followTail : m.followingPaused;
+    if (tools) {
+      const btns = tools.querySelectorAll('button');
+      const followBtn = btns[2];
+      if (followBtn) {
+        followBtn.className = `btn sm${lv.autoFollow ? ' primary' : ''}`;
+        followBtn.textContent = lv.autoFollow ? m.followTail : m.followingPaused;
+      }
+    }
+    const pill = this.root.querySelector('.log-follow-pill') as HTMLElement | null;
+    if (pill) {
+      pill.style.display = lv.autoFollow ? 'none' : 'inline-flex';
     }
   }
 
-  private scrollLogToBottom(): void {
-    requestAnimationFrame(() => {
+  private setLogScrollTop(top: number): void {
+    const apply = () => {
       const elScroll = this.root.querySelector('.log-scroll') as HTMLElement | null;
-      if (elScroll) {
-        elScroll.scrollTop = elScroll.scrollHeight;
-      }
+      if (!elScroll) {return;}
+      this.isProgrammaticLogScroll = true;
+      elScroll.scrollTop = top;
+      this.logScrollTop = elScroll.scrollTop;
+      requestAnimationFrame(() => {
+        this.isProgrammaticLogScroll = false;
+      });
+    };
+    apply();
+  }
+
+  private scrollLogToBottom(): void {
+    const apply = () => {
+      const elScroll = this.root.querySelector('.log-scroll') as HTMLElement | null;
+      if (!elScroll) {return;}
+      this.isProgrammaticLogScroll = true;
+      elScroll.scrollTop = elScroll.scrollHeight;
+      this.logScrollTop = elScroll.scrollTop;
+    };
+    apply();
+    requestAnimationFrame(() => {
+      apply();
+      requestAnimationFrame(() => {
+        this.isProgrammaticLogScroll = false;
+      });
     });
   }
 

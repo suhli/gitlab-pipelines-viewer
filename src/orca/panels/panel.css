@@ -184,6 +184,13 @@ textarea.textarea {
   min-width: 0;
 }
 
+.context-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
 .context-title {
   font-weight: 600;
   overflow: hidden;
@@ -245,6 +252,10 @@ textarea.textarea {
   flex: 1 1 110px;
   padding: 3px 6px;
   font-size: 11px;
+}
+
+.filter-bar select.repo-select {
+  flex: 1 1 140px;
 }
 
 .filter-custom-row {

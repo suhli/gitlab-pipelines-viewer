@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { parseGitRemoteUrl } from './remote-parser';
+import { parseGitRemoteUrl, resolveRelativeGitRemoteUrl } from './remote-parser';
 import { getUrlHostname, redactSecrets } from './security';
 import type {
   GitLabInstanceConfig,
@@ -10,7 +11,8 @@ import type {
   ProjectResolutionState,
   WorkspaceBinding,
   WorkspaceDescriptor,
-  WorkspaceHostKind
+  WorkspaceHostKind,
+  WorkspaceRepositoryOption
 } from './types';
 
 const execFileAsync = promisify(execFile);
@@ -115,6 +117,75 @@ export function parseGitRemoteVerboseOutput(stdout: string): GitRemoteEntry[] {
     return a.name.localeCompare(b.name);
   });
 
+  return entries;
+}
+
+export interface GitmodulesEntry {
+  name: string;
+  path: string;
+  url?: string;
+}
+
+/**
+ * Parses a `.gitmodules` INI file into submodule entries.
+ */
+export function parseGitmodulesContent(content: string): GitmodulesEntry[] {
+  const entries: GitmodulesEntry[] = [];
+  let currentName: string | null = null;
+  let currentPath: string | undefined;
+  let currentUrl: string | undefined;
+
+  const flush = () => {
+    if (currentName !== null && currentPath) {
+      entries.push({
+        name: currentName,
+        path: currentPath,
+        url: currentUrl
+      });
+    }
+    currentName = null;
+    currentPath = undefined;
+    currentUrl = undefined;
+  };
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith(';')) {
+      continue;
+    }
+
+    const headerMatch = line.match(/^\[([A-Za-z0-9-]+)(?:\s+"((?:\\.|[^"\\])*)")?\]$/);
+    if (headerMatch) {
+      flush();
+      if (headerMatch[1].toLowerCase() === 'submodule') {
+        currentName = (headerMatch[2] ?? '').replace(/\\(.)/g, '$1');
+      }
+      continue;
+    }
+
+    if (currentName === null) {
+      continue;
+    }
+
+    const eqIdx = line.indexOf('=');
+    if (eqIdx === -1) {
+      continue;
+    }
+
+    const key = line.slice(0, eqIdx).trim().toLowerCase();
+    let value = line.slice(eqIdx + 1).trim();
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+      value = value.slice(1, -1).replace(/\\(.)/g, '$1');
+    }
+
+    if (key === 'path' && value) {
+      currentPath = value;
+    } else if (key === 'url' && value) {
+      currentUrl = value;
+    }
+  }
+
+  flush();
   return entries;
 }
 
@@ -265,15 +336,163 @@ export class ProjectResolver {
     return null;
   }
 
+  async discoverWorkspaceRepositories(
+    workspace: WorkspaceDescriptor | null,
+    signal?: AbortSignal
+  ): Promise<WorkspaceRepositoryOption[]> {
+    if (!workspace) {
+      return [];
+    }
+
+    const mainRepo: WorkspaceRepositoryOption = {
+      id: '',
+      name: workspace.name,
+      path: workspace.path,
+      isSubmodule: false
+    };
+
+    if (!isLocallyAccessibleWorkspace(workspace)) {
+      return [mainRepo];
+    }
+
+    const rootResolved = path.resolve(workspace.path);
+    const results: WorkspaceRepositoryOption[] = [mainRepo];
+    const seenIds = new Set<string>(['']);
+    const visitedDirs = new Set<string>();
+    const MAX_DEPTH = 5;
+
+    const rootInspection = await this.inspectLocalGitWorkspace(rootResolved, signal);
+    const rootRemoteUrl = rootInspection.remotes[0]?.url ?? null;
+
+    const normalizeDirKey = (dir: string): string => {
+      const resolved = path.resolve(dir);
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+
+    const getConfiguredSubmoduleUrl = async (
+      parentDir: string,
+      submoduleName: string
+    ): Promise<string | null> => {
+      if (!submoduleName) {
+        return null;
+      }
+      try {
+        const res = await this.gitRunner(
+          ['-C', parentDir, 'config', '--get', `submodule.${submoduleName}.url`],
+          { signal }
+        );
+        const url = res.stdout.trim();
+        return url || null;
+      } catch {
+        return null;
+      }
+    };
+
+    const scan = async (
+      parentDir: string,
+      parentRemoteUrl: string | null,
+      depth: number
+    ): Promise<void> => {
+      if (depth > MAX_DEPTH || signal?.aborted) {
+        return;
+      }
+
+      const dirKey = normalizeDirKey(parentDir);
+      if (visitedDirs.has(dirKey)) {
+        return;
+      }
+      visitedDirs.add(dirKey);
+
+      const gitmodulesPath = path.join(parentDir, '.gitmodules');
+      if (!fs.existsSync(gitmodulesPath)) {
+        return;
+      }
+
+      let content: string;
+      try {
+        content = fs.readFileSync(gitmodulesPath, 'utf8');
+      } catch {
+        return;
+      }
+
+      const entries = parseGitmodulesContent(content);
+      for (const entry of entries) {
+        if (signal?.aborted) {
+          return;
+        }
+
+        const subFullPath = path.resolve(parentDir, entry.path);
+        const relId = path.relative(rootResolved, subFullPath).replace(/\\/g, '/');
+        if (!relId || relId.startsWith('..') || path.isAbsolute(relId)) {
+          continue;
+        }
+
+        const hasLocalGit = fs.existsSync(path.join(subFullPath, '.git'));
+        let fallbackRemoteUrl: string | undefined;
+        let resolvedParentUrlForChildren: string | null = null;
+
+        if (hasLocalGit) {
+          const subInspection = await this.inspectLocalGitWorkspace(subFullPath, signal);
+          resolvedParentUrlForChildren = subInspection.remotes[0]?.url ?? null;
+          if (resolvedParentUrlForChildren) {
+            fallbackRemoteUrl = resolvedParentUrlForChildren;
+          }
+        }
+
+        if (!fallbackRemoteUrl) {
+          const configuredUrl = await getConfiguredSubmoduleUrl(parentDir, entry.name);
+          if (configuredUrl) {
+            fallbackRemoteUrl = configuredUrl;
+          } else if (entry.url) {
+            if (entry.url.startsWith('./') || entry.url.startsWith('../')) {
+              const resolved = parentRemoteUrl
+                ? resolveRelativeGitRemoteUrl(parentRemoteUrl, entry.url)
+                : null;
+              if (resolved) {
+                fallbackRemoteUrl = resolved;
+              }
+            } else {
+              fallbackRemoteUrl = entry.url;
+            }
+          }
+          resolvedParentUrlForChildren = fallbackRemoteUrl ?? null;
+        }
+
+        if (!seenIds.has(relId)) {
+          seenIds.add(relId);
+          results.push({
+            id: relId,
+            name: relId,
+            path: subFullPath,
+            isSubmodule: true,
+            fallbackRemoteUrl
+          });
+        }
+
+        if (fs.existsSync(subFullPath)) {
+          await scan(
+            subFullPath,
+            resolvedParentUrlForChildren ?? parentRemoteUrl,
+            depth + 1
+          );
+        }
+      }
+    };
+
+    await scan(rootResolved, rootRemoteUrl, 0);
+    return results;
+  }
+
   async resolveWorkspaceProject(params: {
     workspace: WorkspaceDescriptor | null;
+    repository?: WorkspaceRepositoryOption | null;
     instances: GitLabInstanceConfig[];
     binding?: WorkspaceBinding | null;
     getToken: (instanceId: string) => Promise<string | null>;
     lookupProject: ProjectLookupFn;
     signal?: AbortSignal;
   }): Promise<ProjectResolutionState> {
-    const { workspace, instances, binding, getToken, lookupProject, signal } = params;
+    const { workspace, repository, instances, binding, getToken, lookupProject, signal } = params;
 
     if (!workspace) {
       return {
@@ -284,15 +503,35 @@ export class ProjectResolver {
       };
     }
 
+    const isSubmodule = Boolean(repository?.isSubmodule);
+    const targetPath = isSubmodule && repository ? repository.path : workspace.path;
+    const inspectTargetIfAvailable = async (): Promise<GitWorkspaceInspection | null> => {
+      if (!isLocallyAccessibleWorkspace(workspace)) {
+        return null;
+      }
+      if (isSubmodule && !fs.existsSync(path.join(targetPath, '.git'))) {
+        const fallbackUrl = repository?.fallbackRemoteUrl;
+        return {
+          isGitRepo: Boolean(fallbackUrl),
+          gitCommonDir: null,
+          currentBranch: null,
+          remotes: fallbackUrl
+            ? [{ name: 'origin', url: fallbackUrl, parsed: parseGitRemoteUrl(fallbackUrl) }]
+            : []
+        };
+      }
+      return this.inspectLocalGitWorkspace(targetPath, signal);
+    };
+
     // 1. Check manual workspace binding first (works for remote/SSH/WSL/non-Git/multi-remote workspaces)
     if (binding) {
       const boundInstance = instances.find((i) => i.id === binding.instanceId);
       if (boundInstance) {
         const token = await getToken(boundInstance.id);
-        let inspection: GitWorkspaceInspection | null = null;
-        if (isLocallyAccessibleWorkspace(workspace)) {
-          inspection = await this.inspectLocalGitWorkspace(workspace.path, signal);
-        }
+        const inspection = await inspectTargetIfAvailable();
+        const currentBranch = isSubmodule
+          ? inspection?.currentBranch ?? null
+          : inspection?.currentBranch ?? workspace.branch;
         if (!token) {
           return {
             status: 'unconfigured',
@@ -300,7 +539,7 @@ export class ProjectResolver {
             message: `Personal Access Token is not configured for ${boundInstance.baseUrl}.`,
             detectedHost: getUrlHostname(boundInstance.baseUrl),
             detectedProjectPath: binding.projectPath,
-            currentBranch: inspection?.currentBranch ?? workspace.branch,
+            currentBranch,
             remotes: inspection?.remotes ?? []
           };
         }
@@ -313,7 +552,7 @@ export class ProjectResolver {
           projectPath: binding.projectPath ?? `#${binding.projectId}`,
           remoteName: binding.remoteName,
           gitCommonDir: inspection?.gitCommonDir ?? undefined,
-          currentBranch: inspection?.currentBranch ?? workspace.branch,
+          currentBranch,
           remotes: inspection?.remotes ?? []
         };
       }
@@ -330,15 +569,24 @@ export class ProjectResolver {
       };
     }
 
-    // 3. Inspect local Git workspace / worktree via `git -C <workspace> ...`
-    const inspection = await this.inspectLocalGitWorkspace(workspace.path, signal);
-    const currentBranch = inspection.currentBranch ?? workspace.branch;
+    // 3. Inspect local Git workspace / worktree / submodule via `git -C <targetPath> ...`
+    const inspection = (await inspectTargetIfAvailable()) ?? {
+      isGitRepo: false,
+      gitCommonDir: null,
+      currentBranch: null,
+      remotes: []
+    };
+    const currentBranch = isSubmodule
+      ? inspection.currentBranch
+      : inspection.currentBranch ?? workspace.branch;
 
     if (!inspection.isGitRepo) {
       return {
         status: 'unconfigured',
         reason: 'not-git-repo',
-        message: 'Current workspace is not a Git repository. You can bind a GitLab Project ID manually.',
+        message: isSubmodule
+          ? `Submodule "${repository?.name}" is not initialized and has no resolvable remote URL. Initialize it or bind a GitLab Project ID manually.`
+          : 'Current workspace is not a Git repository. You can bind a GitLab Project ID manually.',
         currentBranch,
         remotes: []
       };
@@ -388,7 +636,7 @@ export class ProjectResolver {
     }
 
     // 5. Check shared cache (reused across worktrees sharing the same git-common-dir)
-    const canonicalRepoKey = inspection.gitCommonDir ?? workspace.path;
+    const canonicalRepoKey = inspection.gitCommonDir ?? targetPath;
     const cacheKey = `${canonicalRepoKey}::${instance.id}::${projectPath}`;
     const cached = this.projectCache.get(cacheKey);
     if (cached && Date.now() - cached.cachedAt < this.cacheTtlMs) {

@@ -26,7 +26,8 @@ import {
   type ScriptPromptSpec,
   type StatusTransition,
   type WorkspaceBinding,
-  type WorkspaceDescriptor
+  type WorkspaceDescriptor,
+  type WorkspaceRepositoryOption
 } from '../../core/types';
 import { registerWorkerCommands } from '../commands/register-commands';
 import type {
@@ -76,6 +77,8 @@ export class WorkerController {
     remotes: []
   };
 
+  private repositories: WorkspaceRepositoryOption[] = [];
+  private selectedRepositoryId = '';
   private branchFilter: BranchFilter = { mode: 'all' };
   private currentBinding: WorkspaceBinding | null = null;
   private loadingPipelines = false;
@@ -190,6 +193,7 @@ export class WorkerController {
         this.activePanels.add(panelKey);
         this.scheduler.setPaused(false);
         this.settingsSnapshot = await this.settingsStore.getSettings();
+        await this.discoverCurrentWorkspaceRepositories(this.scheduler.getEpoch());
         await this.resolveCurrentWorkspace(this.scheduler.getEpoch());
         if (this.resolution.status === 'resolved') {
           this.scheduler.start(TASK_PIPELINES, true);
@@ -217,6 +221,12 @@ export class WorkerController {
     this.disposables.push(
       this.orca.panels.handle('pipelines.refresh', async (input) =>
         this.refreshPipelines({ force: input?.force ?? true })
+      )
+    );
+
+    this.disposables.push(
+      this.orca.panels.handle('pipelines.selectRepository', async ({ repositoryId }) =>
+        this.selectRepository(repositoryId)
       )
     );
 
@@ -565,6 +575,7 @@ export class WorkerController {
   async refreshPipelines(options?: { force?: boolean }): Promise<PanelStateSnapshot> {
     const epoch = this.scheduler.getEpoch();
     if (options?.force) {
+      await this.discoverCurrentWorkspaceRepositories(epoch);
       await this.resolveCurrentWorkspace(epoch);
     }
     if (this.resolution.status === 'resolved') {
@@ -575,6 +586,61 @@ export class WorkerController {
       this.scheduler.stop(TASK_JOBS);
       await this.broadcastState();
     }
+    return this.buildStateSnapshot();
+  }
+
+  async selectRepository(repositoryId: string): Promise<PanelStateSnapshot> {
+    const ws = this.workspaceTracker.getCurrentWorkspace();
+    if (!ws) {
+      return this.buildStateSnapshot();
+    }
+
+    const normalizedId = repositoryId.trim();
+    if (!this.repositories.some((r) => r.id === normalizedId)) {
+      await this.discoverCurrentWorkspaceRepositories(this.scheduler.getEpoch());
+    }
+
+    const target =
+      this.repositories.find((r) => r.id === normalizedId) ?? this.repositories[0] ?? null;
+    const nextId = target?.id ?? '';
+
+    if (nextId === this.selectedRepositoryId) {
+      return this.refreshPipelines({ force: true });
+    }
+
+    const epoch = this.scheduler.bumpEpoch();
+    this.scheduler.stop(TASK_PIPELINES);
+    this.scheduler.stop(TASK_JOBS);
+    this.stopJobLogPolling();
+    this.pipelineService.resetForWorkspace();
+    this.jobService.clear();
+    this.lastError = null;
+    this.lastUpdatedAt = null;
+    this.selectedRepositoryId = nextId;
+
+    const repoKey = this.getCurrentWorkspaceKey();
+    if (repoKey) {
+      this.branchFilter = await this.settingsStore.getBranchFilter(repoKey);
+      this.currentBinding = await this.settingsStore.getWorkspaceBinding(repoKey);
+      const savedExpanded = await this.settingsStore.getExpandedPipelines(repoKey);
+      this.pipelineService.restoreExpandedPipelineIds(savedExpanded);
+    } else {
+      this.branchFilter = { mode: 'all' };
+      this.currentBinding = null;
+    }
+
+    await this.resolveCurrentWorkspace(epoch);
+    if (epoch !== this.scheduler.getEpoch()) {
+      return this.buildStateSnapshot();
+    }
+
+    if (this.resolution.status === 'resolved' && this.activePanels.size > 0) {
+      this.scheduler.start(TASK_PIPELINES, false);
+      await this.scheduler.triggerNow(TASK_PIPELINES, { resetBackoff: true });
+    } else {
+      await this.broadcastState();
+    }
+
     return this.buildStateSnapshot();
   }
 
@@ -589,13 +655,19 @@ export class WorkerController {
     this.jobService.clear();
     this.lastError = null;
     this.lastUpdatedAt = null;
+    this.selectedRepositoryId = '';
 
     const ws =
       workspaceOverride !== undefined
         ? workspaceOverride
         : await this.workspaceTracker.refreshCurrentWorkspace();
 
-    const wsKey = ws ? this.workspaceKeyFor(ws) : null;
+    await this.discoverCurrentWorkspaceRepositories(epoch);
+    if (epoch !== this.scheduler.getEpoch()) {
+      return;
+    }
+
+    const wsKey = ws ? this.workspaceKeyFor(ws, this.selectedRepositoryId) : null;
     if (wsKey) {
       this.branchFilter = await this.settingsStore.getBranchFilter(wsKey);
       this.currentBinding = await this.settingsStore.getWorkspaceBinding(wsKey);
@@ -621,14 +693,39 @@ export class WorkerController {
     this.orca.panels.post('scripts.updated', scriptsPayload);
   }
 
+  private async discoverCurrentWorkspaceRepositories(epoch: number): Promise<void> {
+    const ws = this.workspaceTracker.getCurrentWorkspace();
+    const discovered = await this.projectResolver.discoverWorkspaceRepositories(ws);
+    if (epoch !== this.scheduler.getEpoch()) {
+      return;
+    }
+    this.repositories = discovered;
+    if (!this.repositories.some((r) => r.id === this.selectedRepositoryId)) {
+      // Default to main repository
+      this.selectedRepositoryId = this.repositories[0]?.id ?? '';
+    }
+  }
+
+  private getSelectedRepository(): WorkspaceRepositoryOption | null {
+    if (this.repositories.length === 0) {
+      return null;
+    }
+    return (
+      this.repositories.find((r) => r.id === this.selectedRepositoryId) ??
+      this.repositories[0]
+    );
+  }
+
   private async resolveCurrentWorkspace(epoch: number): Promise<void> {
     const ws = this.workspaceTracker.getCurrentWorkspace();
     const instances = await this.settingsStore.getInstances();
-    const wsKey = ws ? this.workspaceKeyFor(ws) : null;
+    const wsKey = ws ? this.workspaceKeyFor(ws, this.selectedRepositoryId) : null;
     this.currentBinding = wsKey ? await this.settingsStore.getWorkspaceBinding(wsKey) : null;
+    const selectedRepo = this.getSelectedRepository();
 
     const nextResolution = await this.projectResolver.resolveWorkspaceProject({
       workspace: ws,
+      repository: selectedRepo,
       instances,
       binding: this.currentBinding,
       getToken: (instanceId) => this.settingsStore.getToken(instanceId),
@@ -819,11 +916,12 @@ export class WorkerController {
 
   private getCurrentWorkspaceKey(): string | null {
     const ws = this.workspaceTracker.getCurrentWorkspace();
-    return ws ? this.workspaceKeyFor(ws) : null;
+    return ws ? this.workspaceKeyFor(ws, this.selectedRepositoryId) : null;
   }
 
-  private workspaceKeyFor(ws: WorkspaceDescriptor): string {
-    return `${ws.hostId ?? 'local'}::${ws.id}`;
+  private workspaceKeyFor(ws: WorkspaceDescriptor, repositoryId = ''): string {
+    const base = `${ws.hostId ?? 'local'}::${ws.id}`;
+    return repositoryId ? `${base}::sub::${repositoryId}` : base;
   }
 
   private async persistExpandedPipelines(): Promise<void> {
@@ -913,6 +1011,8 @@ export class WorkerController {
     const instances = await this.settingsStore.getInstances();
     return toStrictJson({
       workspace: this.workspaceTracker.getCurrentWorkspace(),
+      repositories: this.repositories,
+      selectedRepositoryId: this.selectedRepositoryId,
       resolution: this.resolution,
       pipelines: this.pipelineService.getPipelines(),
       expandedPipelineIds: this.pipelineService.getExpandedPipelineIds(),

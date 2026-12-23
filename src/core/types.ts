@@ -55,6 +55,19 @@ export interface WorkspaceDescriptor {
   projectName?: string | null;
 }
 
+export interface WorkspaceRepositoryOption {
+  /** Empty string '' for the main workspace repository; POSIX relative path for submodules. */
+  id: string;
+  /** Display name (workspace name for main repo, or relative path like "libs/common" for submodules). */
+  name: string;
+  /** Absolute filesystem path to the repository or submodule directory. */
+  path: string;
+  /** True when discovered via .gitmodules. */
+  isSubmodule: boolean;
+  /** Resolved remote URL fallback (used when a submodule has not been initialized locally). */
+  fallbackRemoteUrl?: string;
+}
+
 export interface WorkspaceBinding {
   workspaceKey: string;
   instanceId: string;

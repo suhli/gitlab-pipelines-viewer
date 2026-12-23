@@ -147,16 +147,20 @@ class GitLabPipelinesPanel {
 
   private applyStateSnapshot(snapshot: PanelStateSnapshot): void {
     const prevWsId = this.state?.workspace?.id;
+    const prevRepoId = this.state?.selectedRepositoryId;
     const prevLang = this.state?.settings.language;
     this.state = snapshot;
+    const workspaceChanged = prevWsId !== snapshot.workspace?.id;
+    const repoChanged = prevRepoId !== snapshot.selectedRepositoryId;
     if (snapshot.branchFilter.mode === 'custom' && snapshot.branchFilter.branch) {
       this.customBranchDraft = snapshot.branchFilter.branch;
+    } else if (workspaceChanged || repoChanged) {
+      this.customBranchDraft = '';
     }
     if (!this.bindingInstanceId && snapshot.instances.length > 0) {
       this.bindingInstanceId = snapshot.binding?.instanceId ?? snapshot.instances[0].id;
     }
-    const workspaceChanged = prevWsId !== snapshot.workspace?.id;
-    if (workspaceChanged) {
+    if (workspaceChanged || repoChanged) {
       this.logView = null;
       this.selectedKey = null;
       this.bindingInstanceId = snapshot.binding?.instanceId ?? snapshot.instances[0]?.id ?? '';
@@ -167,7 +171,12 @@ class GitLabPipelinesPanel {
       this.formSessionOnly = true;
     }
     // Avoid rebuilding the active Job Log or Script Editor DOM on background pipeline/job state polls
-    if (!workspaceChanged && prevLang === snapshot.settings.language && (this.logView || this.scriptEditor)) {
+    if (
+      !workspaceChanged &&
+      !repoChanged &&
+      prevLang === snapshot.settings.language &&
+      (this.logView || this.scriptEditor)
+    ) {
       return;
     }
     this.render();
@@ -329,17 +338,39 @@ class GitLabPipelinesPanel {
       return bar;
     }
 
+    const activeRepo = this.state?.repositories.find(
+      (r) => r.id === this.state?.selectedRepositoryId
+    );
+    const isSubmodule = Boolean(activeRepo?.isSubmodule);
+    const activeBranch = isSubmodule
+      ? res?.currentBranch ?? null
+      : res?.currentBranch ?? ws.branch;
+
     const topRow = el('div', { className: 'context-row' });
     topRow.appendChild(
-      el('div', { className: 'context-title', title: ws.path || ws.name }, ws.name)
+      el(
+        'div',
+        {
+          className: 'context-title',
+          title: (isSubmodule && activeRepo ? activeRepo.path : ws.path) || ws.name
+        },
+        isSubmodule && activeRepo ? activeRepo.name : ws.name
+      )
     );
 
+    const badges = el('div', { className: 'context-badges' });
+    if (isSubmodule) {
+      badges.appendChild(el('span', { className: 'badge running' }, m.repoSubmodule));
+    }
     if (ws.hostKind !== 'local') {
-      topRow.appendChild(
+      badges.appendChild(
         el('span', { className: 'badge warning' }, `${m.remoteHostBadge} (${ws.hostKind})`)
       );
-    } else if (ws.branch) {
-      topRow.appendChild(el('span', { className: 'badge' }, ws.branch));
+    } else if (activeBranch) {
+      badges.appendChild(el('span', { className: 'badge' }, activeBranch));
+    }
+    if (badges.childElementCount > 0) {
+      topRow.appendChild(badges);
     }
     bar.appendChild(topRow);
 
@@ -370,9 +401,35 @@ class GitLabPipelinesPanel {
 
   private renderFilterBar(m: Messages): HTMLElement {
     const bar = el('div', { className: 'filter-bar' });
+    const repos = this.state?.repositories ?? [];
+    const selectedRepoId = this.state?.selectedRepositoryId ?? '';
+    const activeRepo = repos.find((r) => r.id === selectedRepoId);
+
+    if (repos.length > 1) {
+      const repoSelect = el('select', {
+        className: 'select repo-select',
+        title: m.repoSelectLabel
+      }) as HTMLSelectElement;
+      for (const repo of repos) {
+        const label = repo.isSubmodule
+          ? `${repo.name} (${m.repoSubmodule})`
+          : `${repo.name} (${m.repoMain})`;
+        const opt = el('option', { value: repo.id }, label) as HTMLOptionElement;
+        if (repo.id === selectedRepoId) {
+          opt.selected = true;
+        }
+        repoSelect.appendChild(opt);
+      }
+      repoSelect.addEventListener('change', () => {
+        void this.selectRepository(repoSelect.value);
+      });
+      bar.appendChild(repoSelect);
+    }
+
     const mode = this.state?.branchFilter.mode ?? 'all';
-    const currentBranch =
-      this.state?.resolution.currentBranch ?? this.state?.workspace?.branch ?? '';
+    const currentBranch = activeRepo?.isSubmodule
+      ? (this.state?.resolution.currentBranch ?? '')
+      : (this.state?.resolution.currentBranch ?? this.state?.workspace?.branch ?? '');
 
     const select = el('select', { className: 'select' }) as HTMLSelectElement;
     const options: Array<{ value: BranchFilterMode; label: string }> = [
@@ -1653,6 +1710,17 @@ class GitLabPipelinesPanel {
   private async refreshPipelines(): Promise<void> {
     try {
       const next = await window.orca.plugin.request('pipelines.refresh', { force: true });
+      this.applyStateSnapshot(next);
+    } catch (err) {
+      this.showToast('error', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async selectRepository(repositoryId: string): Promise<void> {
+    try {
+      const next = await window.orca.plugin.request('pipelines.selectRepository', {
+        repositoryId
+      });
       this.applyStateSnapshot(next);
     } catch (err) {
       this.showToast('error', err instanceof Error ? err.message : String(err));

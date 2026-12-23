@@ -10,7 +10,8 @@ import type {
   ScriptExecutionResult,
   ScriptPromptSpec,
   WorkspaceBinding,
-  WorkspaceDescriptor
+  WorkspaceDescriptor,
+  WorkspaceRepositoryOption
 } from '../core/types';
 
 export interface PluginSettingsSnapshot {
@@ -24,6 +25,8 @@ export interface PluginSettingsSnapshot {
 
 export interface PanelStateSnapshot {
   workspace: WorkspaceDescriptor | null;
+  repositories: WorkspaceRepositoryOption[];
+  selectedRepositoryId: string;
   resolution: ProjectResolutionState;
   pipelines: GitLabPipeline[];
   expandedPipelineIds: number[];
@@ -69,6 +72,7 @@ declare module 'orca' {
     'panel.detach': { input: { panelId?: string }; output: { ok: true } };
     'state.get': { input: Record<string, never> | undefined; output: PanelStateSnapshot };
     'pipelines.refresh': { input: { force?: boolean } | undefined; output: PanelStateSnapshot };
+    'pipelines.selectRepository': { input: { repositoryId: string }; output: PanelStateSnapshot };
     'pipelines.setBranchFilter': { input: BranchFilter; output: PanelStateSnapshot };
     'pipelines.expand': { input: { pipelineId: number; force?: boolean }; output: { pipelineId: number; jobs: GitLabJob[] } };
     'pipelines.collapse': { input: { pipelineId: number }; output: { ok: true } };

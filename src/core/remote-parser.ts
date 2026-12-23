@@ -110,6 +110,64 @@ export function parseGitRemoteUrl(rawUrl: string): ParsedGitRemote | null {
 }
 
 /**
+ * Resolves a relative submodule URL (e.g. `../common.git` or `./child.git`) against the parent repository's remote URL.
+ */
+export function resolveRelativeGitRemoteUrl(
+  parentRemoteUrl: string,
+  relativeUrl: string
+): string | null {
+  const trimmedParent = parentRemoteUrl.trim().replace(/\/+$/, '');
+  const trimmedRel = relativeUrl.trim();
+  if (!trimmedParent || !trimmedRel) {
+    return null;
+  }
+
+  // Standard scheme URL: http://, https://, ssh://
+  const schemeMatch = trimmedParent.match(
+    /^((?:https?|ssh):\/\/(?:[^@/\s]+@)?[^/:\s]+(?::\d+)?\/)(.+)$/i
+  );
+  if (schemeMatch) {
+    const [, prefix, rawPath] = schemeMatch;
+    const parentPath = rawPath.replace(/\.git$/i, '');
+    const resolved = normalizePosixRelativePath(parentPath, trimmedRel);
+    return resolved ? `${prefix}${resolved}` : null;
+  }
+
+  // SCP-like SSH: [user@]host:group/repo.git
+  const scpMatch = trimmedParent.match(/^((?:[^@:\s/]+@)?[^:/\s]+:)(.+)$/);
+  if (scpMatch) {
+    const [, prefix, rawPath] = scpMatch;
+    if (/^[a-zA-Z]:$/.test(prefix)) {
+      return null;
+    }
+    const parentPath = rawPath.replace(/\.git$/i, '');
+    const resolved = normalizePosixRelativePath(parentPath, trimmedRel);
+    return resolved ? `${prefix}${resolved}` : null;
+  }
+
+  return null;
+}
+
+function normalizePosixRelativePath(parentPath: string, relativeUrl: string): string | null {
+  const segments = `${parentPath}/${relativeUrl}`.split('/');
+  const stack: string[] = [];
+  for (const seg of segments) {
+    if (!seg || seg === '.') {
+      continue;
+    }
+    if (seg === '..') {
+      if (stack.length === 0) {
+        return null;
+      }
+      stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+  return stack.length > 0 ? stack.join('/') : null;
+}
+
+/**
  * Encodes a multi-level GitLab project path (e.g. `group/subgroup/repo`) for `/api/v4/projects/:id`.
  */
 export function encodeGitLabProjectPath(projectPath: string): string {

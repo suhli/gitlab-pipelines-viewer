@@ -27,6 +27,9 @@ export interface Messages {
   apply: string;
   workspaceLabel: string;
   projectLabel: string;
+  repoSelectLabel: string;
+  repoMain: string;
+  repoSubmodule: string;
   noWorkspace: string;
   configureNow: string;
   confirmRetryPipeline: string;
@@ -102,6 +105,9 @@ const EN: Messages = {
   apply: 'Apply',
   workspaceLabel: 'Workspace',
   projectLabel: 'Project',
+  repoSelectLabel: 'Repository / Submodule',
+  repoMain: 'Main',
+  repoSubmodule: 'Submodule',
   noWorkspace: 'No active Orca workspace.',
   configureNow: 'Configure GitLab',
   confirmRetryPipeline: 'Retry pipeline #{id}?',
@@ -180,6 +186,9 @@ const ZH: Messages = {
   apply: '应用',
   workspaceLabel: '工作区',
   projectLabel: '项目',
+  repoSelectLabel: '仓库 / 子模块',
+  repoMain: '主仓库',
+  repoSubmodule: '子模块',
   noWorkspace: '当前未选中 Orca 工作区。',
   configureNow: '前往配置',
   confirmRetryPipeline: '确定重试流水线 #{id} 吗？',

@@ -20,6 +20,7 @@
     "onView:gitlabPipelinesView",
     "onView:gitlabPipelinesScriptsView",
     "onCommand:gitlabPipelines.refresh",
+    "onCommand:gitlabPipelines.selectRepository",
     "onCommand:gitlabPipelines.createGlobalScript",
     "onCommand:gitlabPipelines.createProjectScript",
     "onCommand:gitlabPipelines.runCustomScript"
@@ -41,9 +42,14 @@
     "menus": {
       "view/title": [
         {
+          "command": "gitlabPipelines.selectRepository",
+          "when": "view == gitlabPipelinesView",
+          "group": "navigation@1"
+        },
+        {
           "command": "gitlabPipelines.refresh",
           "when": "view == gitlabPipelinesView",
-          "group": "navigation"
+          "group": "navigation@2"
         },
         {
           "command": "gitlabPipelines.refreshScripts",
@@ -105,6 +111,11 @@
         "command": "gitlabPipelines.refresh",
         "title": "GitLab Pipelines: Refresh",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "gitlabPipelines.selectRepository",
+        "title": "GitLab Pipelines: Switch Repository / Submodule",
+        "icon": "$(repo)"
       },
       {
         "command": "gitlabPipelines.showJobLog",

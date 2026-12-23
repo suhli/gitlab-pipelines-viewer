@@ -4,6 +4,7 @@ import {
   GitLabJobItem,
   GitLabPipelineItem,
   GitLabPipelinesProvider,
+  GitRepositoryInfo,
 } from "./providers/pipeline.provider";
 import axios from "axios";
 import AnsiToHtml from "ansi-to-html";
@@ -146,9 +147,71 @@ export function activate(context: vscode.ExtensionContext) {
   const treeView = vscode.window.createTreeView("gitlabPipelinesView", {
     treeDataProvider: provider,
   });
+
+  const updateTreeViewDescription = (repo: GitRepositoryInfo | null) => {
+    if (!repo) {
+      treeView.description = undefined;
+      return;
+    }
+    treeView.description = repo.isSubmodule
+      ? `${repo.name} (submodule)`
+      : repo.name;
+  };
+
+  context.subscriptions.push(
+    provider.onDidChangeSelectedRepo(updateTreeViewDescription)
+  );
+  provider.discoverRepositories(true);
+
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeWorkspaceFolders(() => provider.refresh(true))
+  );
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration("gitlabPipelines")) {
+        provider.resetConfigCache();
+      }
+    })
+  );
+
   context.subscriptions.push(
     vscode.commands.registerCommand("gitlabPipelines.refresh", () =>
-      provider.refresh()
+      provider.refresh(true)
+    )
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      "gitlabPipelines.selectRepository",
+      async () => {
+        const repos = provider.discoverRepositories(true);
+        if (repos.length === 0) {
+          vscode.window.showWarningMessage(
+            "No Git repositories found in the current workspace."
+          );
+          return;
+        }
+
+        const currentRepo = provider.getSelectedRepository();
+        const items = repos.map((repo) => {
+          const isCurrent = repo.id === currentRepo?.id;
+          const icon = repo.isSubmodule ? "$(file-submodule)" : "$(repo)";
+          const role = repo.isSubmodule ? "Submodule" : "Main repository";
+          return {
+            label: `${icon} ${repo.name}`,
+            description: `${role} · ${repo.projectPath}${isCurrent ? " (current)" : ""}`,
+            repo,
+          };
+        });
+
+        const picked = await vscode.window.showQuickPick(items, {
+          placeHolder: "Select repository or submodule to view GitLab Pipelines",
+          matchOnDescription: true,
+        });
+
+        if (picked) {
+          provider.selectRepository(picked.repo.id);
+        }
+      }
     )
   );
   context.subscriptions.push(provider, treeView);
@@ -295,7 +358,7 @@ export function activate(context: vscode.ExtensionContext) {
           return;
         }
 
-        let projId = projectId;
+        let projId: number | null = item.projectId ?? projectId;
         if (!projId) {
           projId = await provider.detectProjectIdPublic();
           if (!projId) {
@@ -344,7 +407,7 @@ export function activate(context: vscode.ExtensionContext) {
           return;
         }
 
-        let projId = projectId;
+        let projId: number | null = item.projectId ?? projectId;
         if (!projId) {
           projId = await provider.detectProjectIdPublic();
           if (!projId) {
@@ -393,7 +456,7 @@ export function activate(context: vscode.ExtensionContext) {
           return;
         }
 
-        let projId = projectId;
+        let projId: number | null = item.projectId ?? projectId;
         if (!projId) {
           projId = await provider.detectProjectIdPublic();
           if (!projId) {
@@ -442,7 +505,7 @@ export function activate(context: vscode.ExtensionContext) {
           return;
         }
 
-        let projId = projectId;
+        let projId: number | null = item.projectId ?? projectId;
         if (!projId) {
           projId = await provider.detectProjectIdPublic();
           if (!projId) {
@@ -478,14 +541,14 @@ export function activate(context: vscode.ExtensionContext) {
   );
 
   const jobPanels = new Map<
-    number,
+    string,
     { panel: vscode.WebviewPanel; timer: NodeJS.Timeout | undefined }
   >();
   //jobs panel
   context.subscriptions.push(
     vscode.commands.registerCommand(
       "gitlabPipelines.showJobLog",
-      async (job: GitLabJob) => {
+      async (job: GitLabJob, itemProjectId?: number) => {
         const { baseUrl, token, projectId } = provider.getGitLabConfig();
         if (!baseUrl || !token) {
           vscode.window.showWarningMessage(
@@ -496,14 +559,7 @@ export function activate(context: vscode.ExtensionContext) {
 
         const cleanBase = baseUrl.replace(/\/$/, "");
 
-        // 已经有 panel 就直接聚焦，不重复创建
-        const existing = jobPanels.get(job.id);
-        if (existing) {
-          existing.panel.reveal(vscode.ViewColumn.Active);
-          return;
-        }
-
-        let projId = projectId;
+        let projId: number | null = itemProjectId ?? projectId;
         if (!projId) {
           projId = await provider.detectProjectIdPublic();
           if (!projId) {
@@ -512,6 +568,14 @@ export function activate(context: vscode.ExtensionContext) {
             );
             return;
           }
+        }
+
+        const panelKey = `${projId}:${job.id}`;
+        // 已经有 panel 就直接聚焦，不重复创建
+        const existing = jobPanels.get(panelKey);
+        if (existing) {
+          existing.panel.reveal(vscode.ViewColumn.Active);
+          return;
         }
 
         const panel = vscode.window.createWebviewPanel(
@@ -563,7 +627,7 @@ export function activate(context: vscode.ExtensionContext) {
               if (timer) {
                 clearInterval(timer);
                 timer = undefined;
-                const info = jobPanels.get(job.id);
+                const info = jobPanels.get(panelKey);
                 if (info) info.timer = undefined;
               }
               // 刷新一下 Tree，让 job 状态更新
@@ -614,13 +678,13 @@ export function activate(context: vscode.ExtensionContext) {
           timer = setInterval(fetchAndRender, REFRESH_INTERVAL_MS);
         }
 
-        jobPanels.set(job.id, { panel, timer });
+        jobPanels.set(panelKey, { panel, timer });
 
         // panel 关闭时清理 timer & map
         panel.onDidDispose(() => {
-          const info = jobPanels.get(job.id);
+          const info = jobPanels.get(panelKey);
           if (info?.timer) clearInterval(info.timer);
-          jobPanels.delete(job.id);
+          jobPanels.delete(panelKey);
         });
       }
     )
